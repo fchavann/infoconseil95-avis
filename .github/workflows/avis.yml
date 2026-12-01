@@ -1,0 +1,70 @@
+name: Note Google
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: avis
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer la note Google
+        env:
+          API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+          PLACE_ID: ChIJH3g4Yjxh5kcRLrEuY_n_-Ng
+        run: |
+          set -euo pipefail
+          curl -sSf "https://places.googleapis.com/v1/places/${PLACE_ID}" \
+            -H "X-Goog-Api-Key: ${API_KEY}" \
+            -H "X-Goog-FieldMask: rating,userRatingCount,googleMapsUri" \
+            -o raw.json
+          jq -e '.rating' raw.json > /dev/null
+          jq --arg pid "$PLACE_ID" '{
+            rating: ((.rating * 10 | round) / 10),
+            count: (.userRatingCount // 0),
+            url: (.googleMapsUri // ("https://www.google.com/maps/place/?q=place_id:" + $pid)),
+            reviewUrl: ("https://search.google.com/local/writereview?placeid=" + $pid)
+          }' raw.json > avis.json
+          rm raw.json
+          cat avis.json
+
+      - name: Publier si la note a changé
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add avis.json
+          if git diff --cached --quiet; then
+            echo "Note inchangée."
+          else
+            git commit -m "Note Google mise à jour"
+            git push
+          fi
+
+  # GitHub désactive les tâches planifiées après 60 jours sans activité :
+  # un commit vide mensuel garde le workflow actif même si la note ne bouge pas.
+  keepalive:
+    if: github.event.schedule == '17 * * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Commit d'activité mensuel
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 30 * 86400 )) ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Maintien du workflow actif"
+            git push
+          fi
